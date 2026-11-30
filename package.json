@@ -8,9 +8,14 @@
     "start": "node index.js",
     "start:local": "powershell -ExecutionPolicy Bypass -File .\\start-manual.ps1",
     "stop:local": "powershell -ExecutionPolicy Bypass -File .\\stop-manual.ps1",
-    "check": "node --check index.js && node --check src/config.js && node --check src/logger.js && node --check src/qbit-client.js"
+    "check": "node --check index.js && node --check src/config.js && node --check src/logger.js && node --check src/qbit-client.js && node --check src/ai-search.js"
   },
   "engines": {
     "node": ">=20"
+  },
+  "dependencies": {
+    "@langchain/core": "^1.5.1",
+    "@langchain/google-genai": "^2.3.7",
+    "zod": "^4.6.7"
   }
 }

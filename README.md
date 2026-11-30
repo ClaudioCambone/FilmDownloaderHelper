@@ -94,8 +94,9 @@ Source API:
 
 Gemini (optional):
 
-- `GEMINI_API_KEY` (required for `/ask`)
+- `GEMINI_API_KEY` (required for `/ask` and `/findai`)
 - `GEMINI_MODEL` (default: `gemini-2.0-flash`)
+- `GEMINI_SEARCH_MODEL` (default: `gemini-flash-lite-latest`, used only by `/findai`; independent of `/ask`)
 - `GEMINI_TIMEOUT_MS` (default: `30000`)
 
 Allowlist (optional but recommended):
@@ -159,6 +160,8 @@ npm run check
 - `/help`
 - `/ask <domanda>`
 - `/stopask` (chiude la conversazione AI)
+- `/findai <richiesta>` (ricerca sperimentale in linguaggio naturale)
+- `/stopfindai` (annulla la ricerca sperimentale)
 - `/status`
 - `/stoppolling`
 - `/addfilm <magnet/url>`
@@ -167,6 +170,23 @@ npm run check
 - `/findserie [quality] | [language] | <title> | [season] | [episode]`
 
 After `/ask`, you can send follow-up messages without a command. Use `/stopask` to end the Gemini conversation.
+
+## Experimental Natural-Language Search
+
+`/findai` uses LangChain with the existing Gemini key and a dedicated `GEMINI_SEARCH_MODEL` to extract validated search parameters, then calls the existing source API. `/findAi` is also accepted; Telegram's command menu uses lowercase names.
+
+Examples:
+
+```text
+/findai Cerca il film Inception in 4K in italiano
+/findai Cerca la serie Breaking Bad, stagione 2 episodio 5 in inglese
+```
+
+You can also select `/findai` without arguments and describe the request in the next message. If the title is unclear, the bot asks a follow-up question. Unspecified language and quality remain unrestricted. Once the request is understood, the bot shows the extracted filters and searches automatically; adding a torrent still requires clicking its existing download button.
+
+This is a parallel flow: `/ask`, `/findfilm`, `/findserie`, pagination, and qBittorrent controls remain available. Use `/stopfindai` or another command to leave the flow. Clarification sessions are per user and chat, kept only in memory and expire after `ACTION_TTL_MS` or a restart. Gemini receives the search description and clarification history; it does not browse the web in this flow. Gemini/API quotas still apply, and results depend on the source API's filters (including `SOURCE_VERIFIED`).
+
+No additional API key is needed. After installing dependencies with `npm install`, rebuild Docker with `docker compose up -d --build bot` to activate the new commands. The legacy Worker in `telegram-ai-bot` is not changed.
 
 TV series examples:
 

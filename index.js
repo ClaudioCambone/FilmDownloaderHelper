@@ -8,6 +8,7 @@ import {
   serializeError,
 } from "./src/logger.js";
 import { createQbitClient } from "./src/qbit-client.js";
+import { createAiSearchParser } from "./src/ai-search.js";
 
 const {
   botToken: BOT_TOKEN,
@@ -41,6 +42,8 @@ const {
 
 const log = createLogger(LOG_LEVEL);
 const qbitClient = createQbitClient({ config, log });
+const parseAiSearch = createAiSearchParser(config);
+const AI_SEARCH_SESSIONS = new Map();
 
 function summarizePayload(payload) {
   if (Array.isArray(payload)) {
@@ -384,11 +387,23 @@ function isAllowedChat(chatId, username) {
 
 async function telegramApi(method, payload) {
   log("debug", "telegram.api.call", { method });
-  const res = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+  let res;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      res = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      break;
+    } catch (error) {
+      const code = error.cause?.code;
+      if (attempt === 3 || !["UND_ERR_CONNECT_TIMEOUT", "ENETUNREACH", "EAI_AGAIN"].includes(code)) {
+        throw error;
+      }
+      log("warn", "telegram.api.connect_retry", { method, attempt, code });
+    }
+  }
 
   if (!res.ok) {
     const text = await res.text();
@@ -408,6 +423,8 @@ const BOT_COMMANDS = [
   { command: "addfilm", description: "Aggiunge un film da magnet o URL" },
   { command: "addserie", description: "Aggiunge una serie da magnet o URL" },
   { command: "findfilm", description: "Cerca un film" },
+  { command: "findai", description: "Ricerca sperimentale in linguaggio naturale" },
+  { command: "stopfindai", description: "Chiudi la ricerca AI sperimentale" },
   { command: "findserie", description: "Cerca una serie TV" },
   { command: "stoppolling", description: "Arresta il polling locale" },
 ];
@@ -1331,8 +1348,8 @@ async function searchSource({ kind, title, lang, quality, season, episode }) {
 
   const baseQuery = {
     q: title,
-    type: kind,
-    lang: lang || "",
+    type: kind === "film" ? "movie" : ["tv", "serie"].includes(kind) ? "show" : kind,
+    lang: ({ eng: "en", ita: "it", original: "" })[lang] ?? (lang || ""),
     quality: quality || "",
     season: season ?? "",
     episode: episode ?? "",
@@ -1411,10 +1428,13 @@ async function searchSource({ kind, title, lang, quality, season, episode }) {
       headers.set("accept", "application/json");
     }
 
+    const logUrl = new URL(searchUrl);
+    logUrl.search = new URLSearchParams(redactQueryParamsForLog(searchUrl.searchParams)).toString();
+
     log("debug", "search.custom.request", {
       attempt: index + 1,
       plan: plan.name,
-      finalUrl: searchUrl.toString(),
+      finalUrl: logUrl.toString(),
       baseUrl: SOURCE_SEARCH_URL,
       queryParams: redactQueryParamsForLog(searchUrl.searchParams),
       headers: headersToLogObject(headers),
@@ -1435,7 +1455,7 @@ async function searchSource({ kind, title, lang, quality, season, episode }) {
       log("error", "search.custom.fetch_error", {
         attempt: index + 1,
         plan: plan.name,
-        finalUrl: searchUrl.toString(),
+        finalUrl: logUrl.toString(),
         ...serializeError(err),
       });
       continue;
@@ -1477,7 +1497,7 @@ async function searchSource({ kind, title, lang, quality, season, episode }) {
       log("error", "search.custom.invalid_json", {
         attempt: index + 1,
         plan: plan.name,
-        finalUrl: searchUrl.toString(),
+        finalUrl: logUrl.toString(),
         contentType: res.headers.get("content-type") || null,
         bodySample: responsePreview.slice(0, 200),
         ...serializeError(err),
@@ -1544,6 +1564,8 @@ function formatHelp() {
     "1) Comandi base",
     "/start - avvio bot",
     "/help - mostra questo riepilogo",
+    "/findai <richiesta> - ricerca con LangChain e Gemini",
+    "/stopfindai - annulla la ricerca AI sperimentale",
     "/ask <domanda> - chiedi aiuto all'AI",
     "/stopask - chiude la conversazione AI",
     "/status - stato download",
@@ -1580,6 +1602,92 @@ function formatHelp() {
   ].join("\n");
 }
 
+async function handleAiSearchMessage(msg, text) {
+  const chatId = msg.chat.id;
+  const messageId = msg.message_id;
+  const sessionKey = `${chatId}:${msg.from?.id || chatId}`;
+  const commandToken = text.split(/\s+/, 1)[0];
+  const command = commandToken.toLowerCase().split("@")[0];
+  for (const [key, session] of AI_SEARCH_SESSIONS) {
+    if (session.expiresAt <= Date.now()) AI_SEARCH_SESSIONS.delete(key);
+  }
+  if (command === "/stopfindai") {
+    AI_SEARCH_SESSIONS.delete(sessionKey);
+    await sendMessage(chatId, "Ricerca AI chiusa.", messageId);
+    return true;
+  }
+  let session = AI_SEARCH_SESSIONS.get(sessionKey);
+  let request = text;
+  if (command === "/findai") {
+    PENDING_INPUTS.delete(String(chatId));
+    if (AI_SEARCH_SESSIONS.size >= ACTION_MAX_ITEMS) {
+      AI_SEARCH_SESSIONS.delete(AI_SEARCH_SESSIONS.keys().next().value);
+    }
+    session = { history: [], expiresAt: Date.now() + ACTION_TTL_MS };
+    AI_SEARCH_SESSIONS.set(sessionKey, session);
+    request = text.slice(commandToken.length).trim();
+    if (!request) {
+      await sendMessage(chatId, "Quale film o serie cerchi? Puoi specificare qualita' e lingua. /stopfindai per annullare.", messageId, {
+        force_reply: true,
+        input_field_placeholder: "Ad esempio: Inception in 4K in italiano",
+      });
+      return true;
+    }
+  } else if (text.startsWith("/")) {
+    AI_SEARCH_SESSIONS.delete(sessionKey);
+    return false;
+  }
+  if (!session) return false;
+
+  session.expiresAt = Date.now() + ACTION_TTL_MS;
+  session.history.push({ role: "user", content: request.slice(0, 2000) });
+  session.history = session.history.slice(-12);
+  try {
+    const parsed = await parseAiSearch(session.history);
+    if (!parsed.ready) {
+      const question = parsed.clarification || "Qual e' il titolo del film o della serie?";
+      session.history.push({ role: "assistant", content: question });
+      await sendMessage(chatId, question, messageId, { force_reply: true });
+      return true;
+    }
+    const filters = [
+      parsed.title,
+      parsed.kind === "movie" ? "film" : "serie",
+      parsed.quality || "qualsiasi qualita'",
+      parsed.lang || "qualsiasi lingua",
+      parsed.season !== null ? `stagione ${parsed.season}` : "",
+      parsed.episode !== null ? `episodio ${parsed.episode}` : "",
+    ].filter(Boolean).join(" | ");
+    await sendMessage(chatId, `Cerco: ${filters}`, messageId);
+    const matches = await searchSource({
+      kind: parsed.kind,
+      title: parsed.title,
+      quality: parsed.quality,
+      lang: parsed.lang,
+      season: parsed.season,
+      episode: parsed.episode,
+    });
+    AI_SEARCH_SESSIONS.delete(sessionKey);
+    if (!matches.length) {
+      await sendMessage(chatId, "Nessun risultato con questi filtri. Usa /findai per una nuova ricerca.", messageId);
+    } else {
+      await sendSearchPage(chatId, parsed.title, parsed.kind === "movie" ? "film" : "serie", matches, messageId);
+    }
+  } catch (error) {
+    const timedOut = ["TimeoutError", "AbortError"].includes(error.name);
+    log("warn", "search.ai.failed", {
+      name: error.name,
+      code: error.cause?.code || error.code,
+      status: error.status,
+      timedOut,
+    });
+    await sendMessage(chatId, timedOut
+      ? "Il servizio AI non ha risposto in tempo. Puoi riprovare, usare /findserie o /findfilm, oppure annullare con /stopfindai."
+      : "Ricerca AI non riuscita: verifica la configurazione Gemini o riprova. Puoi usare /findfilm e /findserie oppure /stopfindai.", messageId);
+  }
+  return true;
+}
+
 async function handleMessage(msg) {
   const chatId = msg.chat?.id;
   const messageId = msg.message_id;
@@ -1600,6 +1708,10 @@ async function handleMessage(msg) {
   if (!isAllowedChat(chatId, username)) {
     log("warn", "telegram.message.blocked_chat", { chatId, username: username || null });
     await sendMessage(chatId, "Chat non autorizzata.", messageId);
+    return;
+  }
+
+  if (await handleAiSearchMessage(msg, text)) {
     return;
   }
 
