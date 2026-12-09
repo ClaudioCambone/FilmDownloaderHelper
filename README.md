@@ -173,20 +173,29 @@ After `/ask`, you can send follow-up messages without a command. Use `/stopask` 
 
 ## Experimental Natural-Language Search
 
-`/findai` uses LangChain with the existing Gemini key and a dedicated `GEMINI_SEARCH_MODEL` to extract validated search parameters, then calls the existing source API. `/findAi` is also accepted; Telegram's command menu uses lowercase names.
+`/findai` uses LangChain tool calling with the existing Gemini key and a dedicated `GEMINI_SEARCH_MODEL`. The agent has two read-only tools: `search_catalog` for the configured source API and `check_local_library` for local video files. It can make at most two calls to each tool per request, within six model steps. It cannot add or control downloads: the user still selects a result using the existing Telegram button. `/findAi` is also accepted; Telegram's command menu uses lowercase names.
 
 Examples:
 
 ```text
 /findai Cerca il film Inception in 4K in italiano
 /findai Cerca la serie Breaking Bad, stagione 2 episodio 5 in inglese
+/findai Ho gia' Example Show stagione 2 sul PC?
 ```
 
-You can also select `/findai` without arguments and describe the request in the next message. If the title is unclear, the bot asks a follow-up question. Unspecified language and quality remain unrestricted. Once the request is understood, the bot shows the extracted filters and searches automatically; adding a torrent still requires clicking its existing download button.
+You can also select `/findai` without arguments and describe the request in the next message. If the title is unclear, the bot asks a follow-up question. Unspecified language and quality remain unrestricted. Once the request is understood, the agent searches the configured source and displays its results; adding a torrent still requires clicking its existing download button.
 
 This is a parallel flow: `/ask`, `/findfilm`, `/findserie`, pagination, and qBittorrent controls remain available. Use `/stopfindai` or another command to leave the flow. Clarification sessions are per user and chat, kept only in memory and expire after `ACTION_TTL_MS` or a restart. Gemini receives the search description and clarification history; it does not browse the web in this flow. Gemini/API quotas still apply, and results depend on the source API's filters (including `SOURCE_VERIFIED`).
 
 No additional API key is needed. After installing dependencies with `npm install`, rebuild Docker with `docker compose up -d --build bot` to activate the new commands. The legacy Worker in `telegram-ai-bot` is not changed.
+
+### Local library checks
+
+The bot scans `MOVIES_PATH` or `TV_PATH` for nonempty video files, matching normalized file/folder names and season markers such as `S02E03`, `2x03`, `Season 2` or `Stagione 2`. It reports possible name matches, not confirmed content identity. Files ending in `.part` are excluded; even a video file can still be downloading, so download completion and whole-season completeness remain unverified. No episode-count metadata or qBittorrent completion check is used.
+
+In Docker Compose, the bot mounts the same host movie/TV directories as qBittorrent, in read-only mode. The host directories must exist; the bot mounts do not create missing directories. The model cannot supply filesystem paths. Symbolic links are not followed. Scans stop at 10,000 entries or a 10-second budget between filesystem operations, and display partial results explicitly; inaccessible directories are reported as unavailable, never as absent. Up to 20 relative filenames are shown in Telegram. Gemini receives counts/status/episode numbers, not local filenames or absolute paths, from this tool.
+
+The model is instructed to check locally before a catalog search, but this ordering is a prompt instruction, not a code-enforced gate. Local presence does not block catalog searches or downloads. To validate the tool locally, run `npm run check` and `npm test`.
 
 TV series examples:
 

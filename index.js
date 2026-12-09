@@ -8,7 +8,8 @@ import {
   serializeError,
 } from "./src/logger.js";
 import { createQbitClient } from "./src/qbit-client.js";
-import { createAiSearchParser } from "./src/ai-search.js";
+import { createAiSearchAgent } from "./src/ai-search.js";
+import { createLocalLibraryChecker, formatLocalLibraryResult } from "./src/local-library.js";
 
 const {
   botToken: BOT_TOKEN,
@@ -42,7 +43,7 @@ const {
 
 const log = createLogger(LOG_LEVEL);
 const qbitClient = createQbitClient({ config, log });
-const parseAiSearch = createAiSearchParser(config);
+const runAiSearchAgent = createAiSearchAgent(config, searchSource, createLocalLibraryChecker(config, log));
 const AI_SEARCH_SESSIONS = new Map();
 
 function summarizePayload(payload) {
@@ -1643,35 +1644,30 @@ async function handleAiSearchMessage(msg, text) {
   session.history.push({ role: "user", content: request.slice(0, 2000) });
   session.history = session.history.slice(-12);
   try {
-    const parsed = await parseAiSearch(session.history);
-    if (!parsed.ready) {
-      const question = parsed.clarification || "Qual e' il titolo del film o della serie?";
+    const outcome = await runAiSearchAgent(session.history);
+    if (outcome.library) {
+      const summary = formatLocalLibraryResult(outcome.library);
+      await sendLongMessage(chatId, summary, messageId);
+      if (!outcome.search) {
+        session.history.push({
+          role: "assistant",
+          content: `Verifica locale di ${outcome.library.query.title}: ${outcome.library.result.status}. Completamento non verificato.`,
+        });
+        return true;
+      }
+    }
+    if (!outcome.search) {
+      const question = outcome.response || "Qual e' il titolo del film o della serie?";
       session.history.push({ role: "assistant", content: question });
       await sendMessage(chatId, question, messageId, { force_reply: true });
       return true;
     }
-    const filters = [
-      parsed.title,
-      parsed.kind === "movie" ? "film" : "serie",
-      parsed.quality || "qualsiasi qualita'",
-      parsed.lang || "qualsiasi lingua",
-      parsed.season !== null ? `stagione ${parsed.season}` : "",
-      parsed.episode !== null ? `episodio ${parsed.episode}` : "",
-    ].filter(Boolean).join(" | ");
-    await sendMessage(chatId, `Cerco: ${filters}`, messageId);
-    const matches = await searchSource({
-      kind: parsed.kind,
-      title: parsed.title,
-      quality: parsed.quality,
-      lang: parsed.lang,
-      season: parsed.season,
-      episode: parsed.episode,
-    });
+    const { filters, results: matches } = outcome.search;
     AI_SEARCH_SESSIONS.delete(sessionKey);
     if (!matches.length) {
-      await sendMessage(chatId, "Nessun risultato con questi filtri. Usa /findai per una nuova ricerca.", messageId);
+      await sendMessage(chatId, `Non ho trovato risultati per "${filters.title}". Prova a cambiare titolo o filtri.`, messageId);
     } else {
-      await sendSearchPage(chatId, parsed.title, parsed.kind === "movie" ? "film" : "serie", matches, messageId);
+      await sendSearchPage(chatId, filters.title, filters.kind === "movie" ? "film" : "serie", matches, messageId);
     }
   } catch (error) {
     const timedOut = ["TimeoutError", "AbortError"].includes(error.name);
@@ -1680,10 +1676,11 @@ async function handleAiSearchMessage(msg, text) {
       code: error.cause?.code || error.code,
       status: error.status,
       timedOut,
+      message: error.message,
     });
     await sendMessage(chatId, timedOut
       ? "Il servizio AI non ha risposto in tempo. Puoi riprovare, usare /findserie o /findfilm, oppure annullare con /stopfindai."
-      : "Ricerca AI non riuscita: verifica la configurazione Gemini o riprova. Puoi usare /findfilm e /findserie oppure /stopfindai.", messageId);
+      : "Ricerca AI non riuscita: verifica Gemini, la libreria locale e il servizio di ricerca, oppure riprova. Puoi usare /findfilm e /findserie oppure /stopfindai.", messageId);
   }
   return true;
 }

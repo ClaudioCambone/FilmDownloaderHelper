@@ -1,5 +1,7 @@
 services:
   qbittorrent:
+    cpus: "1.0"
+    mem_limit: 1g
     image: lscr.io/linuxserver/qbittorrent:latest
     container_name: telegram-qbittorrent
     restart: unless-stopped
@@ -23,9 +25,12 @@ services:
         target: /downloads/tv
     networks:
       - app-network
+    
 
   bot:
     build: .
+    cpus: "1.0"
+    mem_limit: 1g
     container_name: telegram-download-assistant
     restart: unless-stopped
     depends_on:
@@ -37,6 +42,19 @@ services:
       MOVIES_PATH: /downloads/movies
       TV_PATH: /downloads/tv
       NODE_ENV: production
+    volumes:
+      - type: bind
+        source: ${MOVIES_PATH}
+        target: /downloads/movies
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TV_PATH}
+        target: /downloads/tv
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
       - app-network
 
