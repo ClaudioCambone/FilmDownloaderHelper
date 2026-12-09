@@ -10,6 +10,7 @@ import {
 import { createQbitClient } from "./src/qbit-client.js";
 import { createAiSearchAgent } from "./src/ai-search.js";
 import { createLocalLibraryChecker, formatLocalLibraryResult } from "./src/local-library.js";
+import { createAiDownloadController } from "./src/ai-download.js";
 
 const {
   botToken: BOT_TOKEN,
@@ -45,6 +46,15 @@ const log = createLogger(LOG_LEVEL);
 const qbitClient = createQbitClient({ config, log });
 const runAiSearchAgent = createAiSearchAgent(config, searchSource, createLocalLibraryChecker(config, log));
 const AI_SEARCH_SESSIONS = new Map();
+const handleAiDownload = createAiDownloadController(config, {
+  searchCatalog: searchSource,
+  checkLocalLibrary: createLocalLibraryChecker(config, log),
+  qbitClient,
+  sendMessage: sendLongMessage,
+  isAllowed: (msg) => Boolean(TELEGRAM_ALLOWED_CHAT_IDS.size || TELEGRAM_ALLOWED_USERNAMES.size)
+    && isAllowedChat(msg.chat.id, msg.from?.username),
+  log,
+});
 
 function summarizePayload(payload) {
   if (Array.isArray(payload)) {
@@ -426,6 +436,8 @@ const BOT_COMMANDS = [
   { command: "findfilm", description: "Cerca un film" },
   { command: "findai", description: "Ricerca sperimentale in linguaggio naturale" },
   { command: "stopfindai", description: "Chiudi la ricerca AI sperimentale" },
+  { command: "downloadai", description: "Scegli un download con l'AI e confermalo" },
+  { command: "stopdownloadai", description: "Annulla la proposta di download AI" },
   { command: "findserie", description: "Cerca una serie TV" },
   { command: "stoppolling", description: "Arresta il polling locale" },
 ];
@@ -1567,6 +1579,8 @@ function formatHelp() {
     "/help - mostra questo riepilogo",
     "/findai <richiesta> - ricerca con LangChain e Gemini",
     "/stopfindai - annulla la ricerca AI sperimentale",
+    "/downloadai <richiesta> - scelta AI e download con conferma testuale",
+    "/stopdownloadai - annulla il download AI in attesa",
     "/ask <domanda> - chiedi aiuto all'AI",
     "/stopask - chiude la conversazione AI",
     "/status - stato download",
@@ -1708,6 +1722,14 @@ async function handleMessage(msg) {
     return;
   }
 
+  if (command.split("@")[0] === "/downloadai") {
+    AI_SEARCH_SESSIONS.delete(`${chatId}:${msg.from?.id || chatId}`);
+    PENDING_INPUTS.delete(String(chatId));
+    AI_CONVERSATIONS.delete(String(chatId));
+  }
+  if (await handleAiDownload(msg, text)) {
+    return;
+  }
   if (await handleAiSearchMessage(msg, text)) {
     return;
   }

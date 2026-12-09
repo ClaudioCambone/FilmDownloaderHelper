@@ -94,6 +94,9 @@ export function createQbitClient({ config, log }) {
       const text = await response.text();
       throw new Error(`Add torrent failed: ${response.status} ${text}`);
     }
+    if (response.status !== 409 && (await response.text()).trim() !== "Ok.") {
+      throw new Error("qBittorrent did not confirm the torrent addition.");
+    }
     log("info", "torrent.add.success", { category, savePath, alreadyPresent: response.status === 409 });
     return { alreadyPresent: response.status === 409 };
   }
@@ -106,7 +109,10 @@ export function createQbitClient({ config, log }) {
     }
     const torrents = await response.json();
     log("debug", "torrent.overview.loaded", { count: Array.isArray(torrents) ? torrents.length : 0 });
-    return Array.isArray(torrents) ? torrents : [];
+    if (!Array.isArray(torrents)) {
+      throw new Error("qBittorrent returned an invalid torrent list.");
+    }
+    return torrents;
   }
 
   async function setPaused(hash, paused) {

@@ -8,7 +8,7 @@
     "start": "node index.js",
     "start:local": "powershell -ExecutionPolicy Bypass -File .\\start-manual.ps1",
     "stop:local": "powershell -ExecutionPolicy Bypass -File .\\stop-manual.ps1",
-    "check": "node --check index.js && node --check src/config.js && node --check src/logger.js && node --check src/qbit-client.js && node --check src/ai-search.js && node --check src/local-library.js",
+    "check": "node --check index.js && node --check src/config.js && node --check src/logger.js && node --check src/qbit-client.js && node --check src/ai-search.js && node --check src/local-library.js && node --check src/ai-download.js",
     "test": "node --test"
   },
   "engines": {

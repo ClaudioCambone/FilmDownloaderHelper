@@ -162,6 +162,8 @@ npm run check
 - `/stopask` (chiude la conversazione AI)
 - `/findai <richiesta>` (ricerca sperimentale in linguaggio naturale)
 - `/stopfindai` (annulla la ricerca sperimentale)
+- `/downloadai <richiesta>` (scelta della versione e download con conferma testuale)
+- `/stopdownloadai` (annulla la proposta in attesa)
 - `/status`
 - `/stoppolling`
 - `/addfilm <magnet/url>`
@@ -196,6 +198,28 @@ The bot scans `MOVIES_PATH` or `TV_PATH` for nonempty video files, matching norm
 In Docker Compose, the bot mounts the same host movie/TV directories as qBittorrent, in read-only mode. The host directories must exist; the bot mounts do not create missing directories. The model cannot supply filesystem paths. Symbolic links are not followed. Scans stop at 10,000 entries or a 10-second budget between filesystem operations, and display partial results explicitly; inaccessible directories are reported as unavailable, never as absent. Up to 20 relative filenames are shown in Telegram. Gemini receives counts/status/episode numbers, not local filenames or absolute paths, from this tool.
 
 The model is instructed to check locally before a catalog search, but this ordering is a prompt instruction, not a code-enforced gate. Local presence does not block catalog searches or downloads. To validate the tool locally, run `npm run check` and `npm test`.
+
+## AI-assisted download
+
+`/downloadai` is a separate conversational flow; `/findai` keeps its existing buttons and pagination. The agent compares actual catalog options by language, quality, size and seeders, asks for missing preferences and selects a candidate. It shows text only, with no posters or download buttons.
+
+Example:
+
+```text
+/downloadai Scarica Example Movie in italiano, preferisco 1080p e meno di 5 GB
+```
+
+The `start_download` tool prepares a proposal using only a server-issued result ID. It cannot accept an arbitrary source URL, magnet or destination path. The bot shows the exact selected title, available quality/language/size/seeders and category. Reply with the displayed `confermo <codice>` to add that candidate to qBittorrent. Confirmation is always required in this first version, even when the original request says "download".
+
+An explicit Telegram allowlist is required for this command, and authorization is rechecked before confirmation. Sessions/results expire after `ACTION_TTL_MS`, are scoped to user and chat, and are lost at restart. Changing preferences invalidates the pending confirmation; `/stopdownloadai` or another command cancels it. A confirmation is consumed before network I/O, so repeating it does not repeat the write. On uncertain failures, inspect `/status` before starting a new request.
+
+Existing torrent hashes are checked before addition for magnet sources (hex or base32 BTIH). URL sources do not expose a hash, so pre-addition duplicate detection is not guaranteed for those. qBittorrent must return `Ok.` to report a successful addition; an added torrent is not a completed download or a guarantee of speed. The model's preference interpretation and local-before-online ordering remain model-driven; the exact final proposal is what the user authorizes. Local matches are advisory, not proof of an existing complete copy. Use only content you are legally entitled to download.
+
+Rebuild and recreate only the bot to activate the feature:
+
+```powershell
+docker compose up -d --no-deps --build bot
+```
 
 TV series examples:
 
